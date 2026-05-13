@@ -11,6 +11,7 @@ export type NativeCellTowerInfo = {
   radio: CellRadioType;
   operatorName: string | null;
   isRegistered: boolean;
+  signal: number | null;
 };
 
 export type CellTowerLookupResult = {
@@ -20,4 +21,10 @@ export type CellTowerLookupResult = {
   accuracy?: number;
   source?: string;
   error?: string;
+  code?: number;
+};
+
+export type TowerWithLookup = {
+  cell: NativeCellTowerInfo;
+  lookup: CellTowerLookupResult | null;
 };

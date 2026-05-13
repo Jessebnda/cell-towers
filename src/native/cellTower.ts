@@ -4,6 +4,7 @@ import type { NativeCellTowerInfo } from '../types/cellTower';
 
 type NativeCellTowerModule = {
   getCurrentCellInfo: () => Promise<NativeCellTowerInfo | null>;
+  getAllCellInfo: () => Promise<NativeCellTowerInfo[]>;
 };
 
 const { CellTowerModule } = NativeModules as {
@@ -25,5 +26,23 @@ export async function getNativeCellTowerInfo(): Promise<NativeCellTowerInfo | nu
   } catch (error) {
     console.log('[CellTower][Native] request:error', error);
     return null;
+  }
+}
+
+export async function getAllNativeCellTowerInfo(): Promise<NativeCellTowerInfo[]> {
+  console.log('[CellTower][Native] getAllCellInfo:start', Platform.OS);
+
+  if (Platform.OS !== 'android' || !CellTowerModule?.getAllCellInfo) {
+    console.log('[CellTower][Native] getAllCellInfo:skip:module-unavailable');
+    return [];
+  }
+
+  try {
+    const result = await CellTowerModule.getAllCellInfo();
+    console.log('[CellTower][Native] getAllCellInfo:result', result);
+    return result ?? [];
+  } catch (error) {
+    console.log('[CellTower][Native] getAllCellInfo:error', error);
+    return [];
   }
 }

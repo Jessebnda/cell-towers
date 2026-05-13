@@ -1,4 +1,4 @@
-import type { CellTowerLookupResult, NativeCellTowerInfo } from '../types/cellTower';
+import type { CellTowerLookupResult, NativeCellTowerInfo, TowerWithLookup } from '../types/cellTower';
 
 const DEFAULT_ENDPOINT = 'https://opencellid.org/cell/get';
 
@@ -61,7 +61,6 @@ export async function lookupCellTower(
       format: 'json',
     },
   });
-  console.log('[CellTower][OpenCellID] lookup:url', url.toString());
 
   const response = await fetch(url.toString());
   const payload = (await response.json()) as Partial<CellTowerLookupResult>;
@@ -98,4 +97,17 @@ export async function lookupCellTower(
     source: payload.source,
     error: payload.error,
   };
+}
+
+export async function lookupAllCellTowers(
+  cells: NativeCellTowerInfo[],
+): Promise<TowerWithLookup[]> {
+  console.log('[CellTower][OpenCellID] lookupAll:start', cells.length);
+
+  const results = await Promise.allSettled(cells.map((cell) => lookupCellTower(cell)));
+
+  return cells.map((cell, i) => ({
+    cell,
+    lookup: results[i].status === 'fulfilled' ? results[i].value : null,
+  }));
 }

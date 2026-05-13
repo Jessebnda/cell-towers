@@ -3,6 +3,8 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  PermissionsAndroid,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,17 +12,16 @@ import {
   View,
 } from 'react-native';
 
-import { getNativeCellTowerInfo } from './src/native/cellTower';
-import { lookupCellTower } from './src/services/openCellId';
-import type { CellTowerLookupResult, NativeCellTowerInfo } from './src/types/cellTower';
+import { getAllNativeCellTowerInfo } from './src/native/cellTower';
+import { lookupAllCellTowers } from './src/services/openCellId';
+import type { CellTowerLookupResult, TowerWithLookup } from './src/types/cellTower';
 
 type AppState = {
   cellularGeneration: Cellular.CellularGeneration | null;
   carrierName: string | null;
   mobileCountryCode: string | null;
   mobileNetworkCode: string | null;
-  nativeCell: NativeCellTowerInfo | null;
-  lookup: CellTowerLookupResult | null;
+  towers: TowerWithLookup[];
   error: string | null;
   loading: boolean;
 };
@@ -30,36 +31,43 @@ const initialState: AppState = {
   carrierName: null,
   mobileCountryCode: null,
   mobileNetworkCode: null,
-  nativeCell: null,
-  lookup: null,
+  towers: [],
   error: null,
   loading: true,
 };
 
+async function requestLocationPermission(): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  try {
+    await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION, {
+      title: 'Permiso de ubicación',
+      message: 'La app necesita acceso a la ubicación para detectar torres vecinas.',
+      buttonNeutral: 'Preguntar después',
+      buttonNegative: 'Cancelar',
+      buttonPositive: 'Permitir',
+    });
+  } catch {
+    // If permission request fails, proceed anyway — getAllCellInfo may still return the registered cell
+  }
+}
+
 function formatValue(value: string | number | null | undefined) {
-  if (value === null || value === undefined || value === '') {
+  if (value === null || value === undefined || value === '' || value === -1) {
     return 'No disponible';
   }
-
   return String(value);
 }
 
 function getLookupStatusLabel(lookup: CellTowerLookupResult | null) {
-  if (!lookup) {
-    return 'Sin consulta';
-  }
-
-  if (lookup.error) {
-    return lookup.error;
-  }
-
+  if (!lookup) return 'Sin consulta';
+  if (lookup.error && !lookup.lat) return lookup.error;
   switch (lookup.status) {
     case 'ok':
       return 'Ubicación encontrada';
     case 'skipped':
-      return 'Consulta omitida';
+      return 'Omitida (sin clave API)';
     case 'api_code_1':
-      return 'Celda no encontrada en OpenCellID';
+      return 'Celda no encontrada';
     default:
       return lookup.status;
   }
@@ -73,34 +81,29 @@ export default function App() {
     setState((current) => ({ ...current, loading: true, error: null }));
 
     try {
-      const [cellularGeneration, carrierName, mobileCountryCode, mobileNetworkCode, nativeCell] =
+      await requestLocationPermission();
+
+      const [cellularGeneration, carrierName, mobileCountryCode, mobileNetworkCode, cells] =
         await Promise.all([
           Cellular.getCellularGenerationAsync().catch(() => null),
           Cellular.getCarrierNameAsync().catch(() => null),
           Cellular.getMobileCountryCodeAsync().catch(() => null),
           Cellular.getMobileNetworkCodeAsync().catch(() => null),
-          getNativeCellTowerInfo(),
+          getAllNativeCellTowerInfo(),
         ]);
 
-      console.log('[CellTower] refresh:cellular', {
-        cellularGeneration,
-        carrierName,
-        mobileCountryCode,
-        mobileNetworkCode,
-      });
-      console.log('[CellTower] refresh:nativeCell', nativeCell);
+      console.log('[CellTower] refresh:cells', cells);
 
-      const lookup = await lookupCellTower(nativeCell);
+      const towers = await lookupAllCellTowers(cells);
 
-      console.log('[CellTower] refresh:lookup', lookup);
+      console.log('[CellTower] refresh:towers', towers);
 
       setState({
         cellularGeneration: cellularGeneration ?? null,
         carrierName,
         mobileCountryCode,
         mobileNetworkCode,
-        nativeCell,
-        lookup,
+        towers,
         error: null,
         loading: false,
       });
@@ -128,11 +131,10 @@ export default function App() {
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.hero}>
           <Text style={styles.kicker}>Cell Tower Detector</Text>
-          <Text style={styles.title}>Red móvil y torre actual</Text>
+          <Text style={styles.title}>Torres celulares cercanas</Text>
           <Text style={styles.subtitle}>
-            Esta app corre en un build nativo Android. Expo Go no expone el identificador completo
-            de la torre celular, así que aquí se usa un módulo nativo para leerlo y luego resolverlo
-            con OpenCellID.
+            Detecta hasta 5 torres visibles ordenadas por intensidad de señal. La torre registrada
+            es la conexión activa. Las vecinas son detectadas por el radio del dispositivo.
           </Text>
         </View>
 
@@ -152,29 +154,74 @@ export default function App() {
           <Row label="Operador" value={formatValue(state.carrierName)} />
           <Row label="MCC" value={formatValue(state.mobileCountryCode)} />
           <Row label="MNC" value={formatValue(state.mobileNetworkCode)} />
+          <Row
+            label="Torres detectadas"
+            value={state.loading ? '…' : String(state.towers.length)}
+          />
         </View>
 
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Identidad de la torre</Text>
-          <Row label="Radio" value={formatValue(state.nativeCell?.radio)} />
-          <Row label="LAC / TAC" value={formatValue(state.nativeCell?.areaCode)} />
-          <Row label="Cell ID" value={formatValue(state.nativeCell?.cellId)} />
-          <Row label="PCI" value={formatValue(state.nativeCell?.pci)} />
-          <Row label="Registrada" value={state.nativeCell?.isRegistered ? 'Sí' : 'No'} />
-        </View>
+        {state.towers.length === 0 && !state.loading ? (
+          <View style={styles.card}>
+            <Text style={styles.emptyText}>
+              No se detectaron torres. Verifica los permisos de ubicación y que el módulo nativo
+              esté instalado.
+            </Text>
+          </View>
+        ) : null}
 
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>OpenCellID</Text>
-          <Row label="Estado" value={getLookupStatusLabel(state.lookup)} />
-          <Row label="Latitud" value={formatValue(state.lookup?.lat)} />
-          <Row label="Longitud" value={formatValue(state.lookup?.lon)} />
-          <Row label="Precisión" value={formatValue(state.lookup?.accuracy)} />
-          {state.lookup?.error ? <Text style={styles.lookupError}>{state.lookup.error}</Text> : null}
-          <Text style={styles.helper}>
-            Si no hay clave configurada en EXPO_PUBLIC_OPENCELLID_KEY, la consulta se omite.
-          </Text>
-        </View>
+        {state.towers.map((tower, index) => (
+          <TowerCard key={`${tower.cell.cellId}-${index}`} tower={tower} index={index} />
+        ))}
       </ScrollView>
+    </View>
+  );
+}
+
+function TowerCard({ tower, index }: { tower: TowerWithLookup; index: number }) {
+  const { cell, lookup } = tower;
+  const isRegistered = cell.isRegistered;
+  const title = isRegistered ? `Torre ${index + 1} · Registrada` : `Torre ${index + 1}`;
+  const areaCode = cell.tac ?? cell.lac ?? cell.areaCode;
+
+  return (
+    <View style={[styles.card, isRegistered ? styles.cardRegistered : styles.cardNeighbor]}>
+      <View style={styles.cardTitleRow}>
+        <Text style={[styles.cardTitle, isRegistered && styles.cardTitleRegistered]}>{title}</Text>
+        {isRegistered ? (
+          <View style={styles.badgeRegistered}>
+            <Text style={styles.badgeText}>ACTIVA</Text>
+          </View>
+        ) : null}
+      </View>
+
+      <Row label="Radio" value={formatValue(cell.radio?.toUpperCase())} />
+      <Row label="LAC / TAC" value={formatValue(areaCode)} />
+      <Row label="Cell ID" value={formatValue(cell.cellId)} />
+      {cell.pci !== null && cell.pci >= 0 ? (
+        <Row label="PCI" value={formatValue(cell.pci)} />
+      ) : null}
+      {cell.signal !== null ? (
+        <Row label="Señal" value={`${cell.signal} dBm`} />
+      ) : null}
+      {cell.operatorName ? (
+        <Row label="Operador" value={cell.operatorName} />
+      ) : null}
+
+      {lookup ? (
+        <>
+          <View style={styles.divider} />
+          <Text style={styles.sectionLabel}>OpenCellID</Text>
+          <Row label="Estado" value={getLookupStatusLabel(lookup)} />
+          {lookup.lat != null ? <Row label="Latitud" value={String(lookup.lat)} /> : null}
+          {lookup.lon != null ? <Row label="Longitud" value={String(lookup.lon)} /> : null}
+          {lookup.accuracy != null ? (
+            <Row label="Precisión" value={`${lookup.accuracy} m`} />
+          ) : null}
+          {lookup.error && lookup.lat != null ? (
+            <Text style={styles.lookupError}>{lookup.error}</Text>
+          ) : null}
+        </>
+      ) : null}
     </View>
   );
 }
@@ -229,14 +276,14 @@ const styles = StyleSheet.create({
   },
   title: {
     color: '#f8fafc',
-    fontSize: 36,
-    lineHeight: 40,
+    fontSize: 32,
+    lineHeight: 38,
     fontWeight: '800',
   },
   subtitle: {
     color: '#cbd5e1',
-    fontSize: 15,
-    lineHeight: 22,
+    fontSize: 14,
+    lineHeight: 21,
   },
   button: {
     minHeight: 52,
@@ -258,14 +305,11 @@ const styles = StyleSheet.create({
     padding: 14,
     lineHeight: 20,
   },
-  lookupError: {
-    color: '#fecaca',
-    backgroundColor: 'rgba(127, 29, 29, 0.24)',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 13,
-    lineHeight: 18,
+  emptyText: {
+    color: '#94a3b8',
+    fontSize: 14,
+    lineHeight: 21,
+    textAlign: 'center',
   },
   card: {
     backgroundColor: 'rgba(15, 23, 42, 0.86)',
@@ -275,10 +319,60 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(148, 163, 184, 0.16)',
     gap: 12,
   },
+  cardRegistered: {
+    borderColor: 'rgba(74, 222, 128, 0.35)',
+    backgroundColor: 'rgba(15, 23, 42, 0.92)',
+  },
+  cardNeighbor: {
+    borderColor: 'rgba(56, 189, 248, 0.22)',
+  },
+  cardTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
   cardTitle: {
     color: '#f8fafc',
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '800',
+    flex: 1,
+  },
+  cardTitleRegistered: {
+    color: '#4ade80',
+  },
+  badgeRegistered: {
+    backgroundColor: 'rgba(74, 222, 128, 0.18)',
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  badgeText: {
+    color: '#4ade80',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: 'rgba(148, 163, 184, 0.12)',
+    marginVertical: 2,
+  },
+  sectionLabel: {
+    color: '#7dd3fc',
+    fontSize: 12,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+  },
+  lookupError: {
+    color: '#fecaca',
+    backgroundColor: 'rgba(127, 29, 29, 0.24)',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+    lineHeight: 18,
   },
   row: {
     flexDirection: 'row',
@@ -296,11 +390,5 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     textAlign: 'right',
-  },
-  helper: {
-    color: '#94a3b8',
-    fontSize: 12,
-    lineHeight: 18,
-    paddingTop: 4,
   },
 });
